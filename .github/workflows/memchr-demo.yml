@@ -9,12 +9,14 @@
 # Each job builds three variants of rcutils' jazzy branch from source, on the same machine:
 #   before: the PR's tests, with src/strdup.c as it was before the PR
 #   pr:     the PR, applied to jazzy (branch jazzy-pr625)
-#   loop:   the PR, with rcutils_strndup() also scanning with a bounded loop (jazzy-pr625-loop)
-# and runs each's test_strdup, test by test, and strdup_demo.exe. A variant's step fails if any
-# fails; the summary has a table per job. Before the fix, memchr_misses_null_terminator (which
-# mocks a faulty memchr) fails on every runner. The real bug shows only where the runner's CPU
-# gets the faulty memchr, as the job's "memchr probe" step reports, so several copies run at once
-# to raise the chance of landing on one.
+#   loop:   the PR, with rcutils_strndup() also scanning with a bounded loop, and
+#           test_strndup.size_max in place of the memchr mock (jazzy-pr625-loop)
+# and runs each's test_strdup, each test in a process of its own, and strdup_demo.exe. A variant's
+# step fails if any fails; the summary has a table per job. Before the fix,
+# test_strdup.memchr_misses_null_terminator (which mocks a faulty memchr) fails on every runner.
+# The real bug shows only where the runner's CPU gets the faulty memchr (AMD EPYC 7763), as the
+# job's "memchr probe" step reports, so several copies run at once to raise the chance of landing
+# on one.
 name: memchr demo
 
 on:
@@ -55,7 +57,7 @@ jobs:
           powershell -NoProfile -Command "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name"
           cl /nologo /O2 /MD "%DEMO%\memchr_probe.c" /Fo"%RUNNER_TEMP%\memchr_probe.obj" /Fe"%RUNNER_TEMP%\memchr_probe.exe" || exit /b 2
           "%RUNNER_TEMP%\memchr_probe.exe"
-          if errorlevel 1 (echo faulty=true>> "%GITHUB_OUTPUT%" & exit /b 1)
+          if errorlevel 1 (>> "%GITHUB_OUTPUT%" echo faulty=true& exit /b 1)
 
       # The three variants' sources, as git worktrees
       - name: Sources
