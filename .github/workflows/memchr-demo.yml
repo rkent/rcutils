@@ -1,0 +1,131 @@
+# Demonstrates github.com/ros2/rcutils/issues/624 and its fix, github.com/ros2/rcutils/pull/625,
+# on GitHub's windows-2025 runners with the ROS 2 Jazzy binary release.
+#
+# On some CPUs (an AMD EPYC 7763 so far), Windows Server 2025 gives programs the Visual C++
+# runtime's AVX2 memchr, which returns NULL for memchr(str, '\0', SIZE_MAX). rcutils_strdup()
+# makes that call, and rcutils_strndup() then copies SIZE_MAX bytes and crashes. See
+# github.com/rkent/demo_memchr_bug.
+#
+# Each job builds three variants of rcutils' jazzy branch from source, on the same machine:
+#   before: the PR's tests, with src/strdup.c as it was before the PR
+#   pr:     the PR, applied to jazzy (branch jazzy-pr625)
+#   loop:   the PR, with rcutils_strndup() also scanning with a bounded loop (jazzy-pr625-loop)
+# and runs each's test_strdup, test by test, and strdup_demo.exe. A variant's step fails if any
+# fails; the summary has a table per job. Before the fix, memchr_misses_null_terminator (which
+# mocks a faulty memchr) fails on every runner. The real bug shows only where the runner's CPU
+# gets the faulty memchr, as the job's "memchr probe" step reports, so several copies run at once
+# to raise the chance of landing on one.
+name: memchr demo
+
+on:
+  push:
+    branches: [memchr-demo]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo:
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4]
+    name: windows-2025 copy ${{ matrix.copy }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      ROS2_ZIP: https://github.com/ros2/ros2/releases/download/release-jazzy-20260128/ros2-jazzy-20260128-windows-release-amd64.zip
+      DEMO: ${{ github.workspace }}\.github\memchr_demo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Fails, with output faulty=true, if the runtime's memchr is the faulty one; the job goes on
+      # either way
+      - name: memchr probe
+        id: probe
+        continue-on-error: true
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_DIR=%%i"
+          call "%VS_DIR%\VC\Auxiliary\Build\vcvarsall.bat" x64 > nul || exit /b 1
+          powershell -NoProfile -Command "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name"
+          cl /nologo /O2 /MD "%DEMO%\memchr_probe.c" /Fo"%RUNNER_TEMP%\memchr_probe.obj" /Fe"%RUNNER_TEMP%\memchr_probe.exe" || exit /b 2
+          "%RUNNER_TEMP%\memchr_probe.exe"
+          if errorlevel 1 (echo faulty=true>> "%GITHUB_OUTPUT%" & exit /b 1)
+
+      # The three variants' sources, as git worktrees
+      - name: Sources
+        shell: pwsh
+        run: |
+          git fetch --no-tags origin jazzy-pr625:refs/remotes/origin/jazzy-pr625 jazzy-pr625-loop:refs/remotes/origin/jazzy-pr625-loop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git worktree add --detach C:\w\before\src origin/jazzy-pr625
+          # src/strdup.c from jazzy, the commit the PR's commit was applied to
+          git -C C:\w\before\src checkout origin/jazzy-pr625~1 -- src/strdup.c
+          git worktree add --detach C:\w\pr\src origin/jazzy-pr625
+          git worktree add --detach C:\w\loop\src origin/jazzy-pr625-loop
+          foreach ($v in 'before', 'pr', 'loop') {
+            "== $v"
+            git -C C:\w\$v\src log --oneline -1
+            git -C C:\w\$v\src status --short
+          }
+
+      # As the ROS 2 install instructions have it: the release's Python tools want C:\pixi_ws
+      - name: Install ROS 2
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory C:\pixi_ws > $null
+          Copy-Item "$env:DEMO\pixi.toml" C:\pixi_ws
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\ros2.zip" "$env:ROS2_ZIP"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          7z x "$env:RUNNER_TEMP\ros2.zip" -oC:\pixi_ws -y > $null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item "$env:RUNNER_TEMP\ros2.zip"
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: latest
+          manifest-path: C:\pixi_ws\pixi.toml
+          frozen: false
+          locked: false
+          cache: false
+
+      - name: Build
+        shell: cmd
+        run: |
+          call "%DEMO%\windows-env.bat" C:\pixi_ws C:\pixi_ws\ros2-windows > nul || exit /b 1
+          for %%v in (before pr loop) do (
+            echo ::group::Build %%v
+            call "%DEMO%\build-variant.bat" C:\w\%%v "%DEMO%" || exit /b 1
+            echo ::endgroup::
+          )
+
+      - name: Run, before the fix
+        id: before
+        continue-on-error: true
+        shell: pwsh
+        run: '& "$env:DEMO\run-variant.ps1" C:\w\before'
+
+      - name: Run, PR 625
+        id: pr
+        if: always() && steps.before.conclusion != 'skipped'
+        shell: pwsh
+        run: '& "$env:DEMO\run-variant.ps1" C:\w\pr'
+
+      - name: Run, PR 625 + loop
+        id: loop
+        if: always() && steps.before.conclusion != 'skipped'
+        shell: pwsh
+        run: '& "$env:DEMO\run-variant.ps1" C:\w\loop'
+
+      - name: Summary
+        if: always()
+        shell: pwsh
+        env:
+          TITLE: windows-2025 copy ${{ matrix.copy }}
+          PROBE: ${{ steps.probe.outputs.faulty == 'true' && 'failure' || (steps.probe.outcome == 'success' && 'success' || 'error') }}
+        run: '& "$env:DEMO\summary.ps1" C:\w $env:PROBE'
