@@ -346,7 +346,7 @@ if(BUILD_TESTING)
     test/test_strdup.cpp
   )
   if(TARGET test_strdup)
-    target_link_libraries(test_strdup ${PROJECT_NAME} mimick)
+    target_link_libraries(test_strdup ${PROJECT_NAME})
   endif()
 
   ament_add_gtest(test_format_string
