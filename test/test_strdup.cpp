@@ -75,8 +75,9 @@ TEST(test_strdup, memchr_misses_null_terminator) {
   ASSERT_NE(nullptr, duped);
   EXPECT_STREQ(str.c_str(), duped);
   allocator.deallocate(duped, allocator.state);
-  // The length would be SIZE_MAX, with no room left for the null terminator.
-  EXPECT_EQ(nullptr, nduped);
+  // rcutils_strndup() does not rely on memchr(), so even SIZE_MAX works.
+  ASSERT_NE(nullptr, nduped);
+  EXPECT_STREQ(str.c_str(), nduped);
   allocator.deallocate(nduped, allocator.state);
 }
 

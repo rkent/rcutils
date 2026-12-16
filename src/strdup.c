@@ -47,8 +47,10 @@ rcutils_strndup(const char * str, size_t max_length, rcutils_allocator_t allocat
     return NULL;
   }
   RCUTILS_CHECK_ALLOCATOR(&allocator, return NULL);
-  const char * p = memchr(str, '\0', max_length);
-  size_t string_length = p == NULL ? max_length : (size_t)(p - str);
+  size_t string_length = 0;
+  while (string_length < max_length && str[string_length] != '\0') {
+    ++string_length;
+  }
   if (SIZE_MAX == string_length) {
     // No room for the null terminator: string_length + 1 would wrap to 0.
     return NULL;
